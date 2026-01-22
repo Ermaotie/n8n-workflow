@@ -1,0 +1,541 @@
+{
+  "name": "YouTube 作者视频字幕处理与发布",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "manual-trigger",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        -600,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "getAll",
+        "dataStore": "youtube-creators"
+      },
+      "id": "data-store-creators",
+      "name": "Load YouTube 作者列表",
+      "type": "n8n-nodes-base.dataStore",
+      "typeVersion": 1,
+      "position": [
+        -360,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1
+      },
+      "id": "split-creators",
+      "name": "Split In Batches",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 1,
+      "position": [
+        -120,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://www.googleapis.com/youtube/v3/search?part=snippet&channelId={{$json.channelId}}&maxResults=50&order=date&type=video&key={{$env.YOUTUBE_API_KEY}}",
+        "responseFormat": "json"
+      },
+      "id": "fetch-videos",
+      "name": "获取作者视频列表",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        140,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "const items = $json.items || [];\nreturn items.map((item) => ({\n  json: {\n    channelId: $json.channelId,\n    channelTitle: $json.snippet?.channelTitle,\n    videoId: item.id?.videoId,\n    title: item.snippet?.title,\n    publishedAt: item.snippet?.publishedAt,\n    description: item.snippet?.description\n  }\n}));"
+      },
+      "id": "flatten-video-list",
+      "name": "整理视频列表",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 2,
+      "position": [
+        400,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "videoId"
+      },
+      "id": "keep-video-id",
+      "name": "保留视频信息",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 2,
+      "position": [
+        660,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "const payload = items.map((item) => item.json);\nreturn [\n  {\n    json: {\n      generatedAt: new Date().toISOString(),\n      videos: payload\n    }\n  }\n];"
+      },
+      "id": "prepare-selection",
+      "name": "生成候选视频清单",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 2,
+      "position": [
+        920,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "responseBody": "={{$json}}",
+        "responseCode": 200
+      },
+      "id": "respond-with-list",
+      "name": "返回候选视频",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        1180,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "path": "youtube-video-selection",
+        "responseMode": "onReceived",
+        "options": {}
+      },
+      "id": "selection-webhook",
+      "name": "用户选择视频",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        -600,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "const body = $json.body || {};\nreturn [\n  {\n    json: {\n      videoId: body.videoId,\n      sourceLang: body.sourceLang || 'auto',\n      targetLang: body.targetLang || 'zh',\n      translator: body.translator || 'openai',\n      publishPlatform: body.publishPlatform || 'youtube',\n      storagePrefix: body.storagePrefix || 'processed'\n    }\n  }\n];"
+      },
+      "id": "normalize-selection",
+      "name": "规范化用户选择",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 2,
+      "position": [
+        -360,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "command": "=yt-dlp -f bestaudio --extract-audio --audio-format mp3 -o /data/{{ $json.videoId }}.%(ext)s https://www.youtube.com/watch?v={{$json.videoId}}"
+      },
+      "id": "download-audio",
+      "name": "下载音频",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        -120,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "command": "=ffmpeg -y -i /data/{{ $json.videoId }}.mp3 -ar 16000 -ac 1 /data/{{ $json.videoId }}.wav"
+      },
+      "id": "convert-audio",
+      "name": "转码音频",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/audio/transcriptions",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "openAiApi",
+        "responseFormat": "json",
+        "bodyParametersUi": {
+          "parameter": [
+            {
+              "name": "model",
+              "value": "whisper-1"
+            },
+            {
+              "name": "language",
+              "value": "={{$json.sourceLang}}"
+            },
+            {
+              "name": "response_format",
+              "value": "srt"
+            }
+          ]
+        },
+        "sendBinaryData": true,
+        "binaryPropertyName": "data"
+      },
+      "id": "transcribe-audio",
+      "name": "语音转字幕",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        400,
+        200
+      ],
+      "notes": "请在上一节点中将 wav 文件挂载为 binary data，示例中假设已通过二进制属性 data 传入。"
+    },
+    {
+      "parameters": {
+        "operation": "toBinary",
+        "propertyName": "subtitle",
+        "binaryPropertyName": "data",
+        "encoding": "utf8"
+      },
+      "id": "subtitle-to-binary",
+      "name": "字幕转二进制",
+      "type": "n8n-nodes-base.moveBinaryData",
+      "typeVersion": 1,
+      "position": [
+        660,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "const translator = $json.translator;\nconst targetLang = $json.targetLang;\nreturn [\n  {\n    json: {\n      translator,\n      targetLang\n    },\n    binary: $binary\n  }\n];"
+      },
+      "id": "prepare-translation",
+      "name": "准备翻译请求",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 2,
+      "position": [
+        920,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "= {{$json.translator === 'deepl' ? 'https://api-free.deepl.com/v2/translate' : 'https://api.openai.com/v1/chat/completions'}}",
+        "responseFormat": "json",
+        "jsonParameters": true,
+        "options": {},
+        "bodyParametersJson": "={{$json.translator === 'deepl' ? {text: $binary.data.data.toString('utf8'), target_lang: $json.targetLang} : {model: 'gpt-4o-mini', messages: [{role: 'system', content: 'Translate subtitles while preserving timestamps.'}, {role: 'user', content: $binary.data.data.toString('utf8')}], temperature: 0.2}}"
+      },
+      "id": "translate-subtitle",
+      "name": "翻译字幕",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1180,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "functionCode": "const translated = $json.translations?.[0]?.text || $json.choices?.[0]?.message?.content || '';\nreturn [\n  {\n    json: {\n      translatedSubtitle: translated.trim()\n    }\n  }\n];"
+      },
+      "id": "extract-translation",
+      "name": "提取翻译结果",
+      "type": "n8n-nodes-base.function",
+      "typeVersion": 2,
+      "position": [
+        1440,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "command": "=echo \"{{$json.translatedSubtitle.replace(/\"/g, '\\\"')}}\" > /data/{{ $json.videoId }}.srt"
+      },
+      "id": "write-subtitle",
+      "name": "写入字幕文件",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        1700,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "command": "=ffmpeg -y -i /data/{{ $json.videoId }}.mp4 -vf subtitles=/data/{{ $json.videoId }}.srt /data/{{ $json.videoId }}-sub.mp4"
+      },
+      "id": "burn-subtitle",
+      "name": "写入字幕到视频",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        1960,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "bucketName": "={{$env.ARCHIVE_BUCKET}}",
+        "fileName": "={{$json.storagePrefix}}/{{$json.videoId}}-sub.mp4",
+        "binaryData": false,
+        "filePath": "=/data/{{$json.videoId}}-sub.mp4"
+      },
+      "id": "archive-video",
+      "name": "归档处理后视频",
+      "type": "n8n-nodes-base.s3",
+      "typeVersion": 1,
+      "position": [
+        2220,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$json.publishPlatform === 'youtube' ? 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status' : $env.PUBLISH_ENDPOINT}}",
+        "responseFormat": "json",
+        "jsonParameters": true,
+        "bodyParametersJson": "={{$json.publishPlatform === 'youtube' ? {snippet: {title: $json.videoId, description: 'Auto-translated'}, status: {privacyStatus: 'private'}} : {videoId: $json.videoId, assetPath: `/data/${$json.videoId}-sub.mp4`}}"
+      },
+      "id": "publish-video",
+      "name": "发布到目标平台",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2480,
+        200
+      ]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": {
+      "main": [
+        [
+          {
+            "node": "Load YouTube 作者列表",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Load YouTube 作者列表": {
+      "main": [
+        [
+          {
+            "node": "Split In Batches",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split In Batches": {
+      "main": [
+        [
+          {
+            "node": "获取作者视频列表",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "返回候选视频",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "获取作者视频列表": {
+      "main": [
+        [
+          {
+            "node": "整理视频列表",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "整理视频列表": {
+      "main": [
+        [
+          {
+            "node": "保留视频信息",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "保留视频信息": {
+      "main": [
+        [
+          {
+            "node": "生成候选视频清单",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "生成候选视频清单": {
+      "main": [
+        [
+          {
+            "node": "返回候选视频",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "用户选择视频": {
+      "main": [
+        [
+          {
+            "node": "规范化用户选择",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "规范化用户选择": {
+      "main": [
+        [
+          {
+            "node": "下载音频",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "下载音频": {
+      "main": [
+        [
+          {
+            "node": "转码音频",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "转码音频": {
+      "main": [
+        [
+          {
+            "node": "语音转字幕",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "语音转字幕": {
+      "main": [
+        [
+          {
+            "node": "字幕转二进制",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "字幕转二进制": {
+      "main": [
+        [
+          {
+            "node": "准备翻译请求",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "准备翻译请求": {
+      "main": [
+        [
+          {
+            "node": "翻译字幕",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "翻译字幕": {
+      "main": [
+        [
+          {
+            "node": "提取翻译结果",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "提取翻译结果": {
+      "main": [
+        [
+          {
+            "node": "写入字幕文件",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "写入字幕文件": {
+      "main": [
+        [
+          {
+            "node": "写入字幕到视频",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "写入字幕到视频": {
+      "main": [
+        [
+          {
+            "node": "归档处理后视频",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "归档处理后视频": {
+      "main": [
+        [
+          {
+            "node": "发布到目标平台",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}
